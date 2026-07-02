@@ -1,0 +1,9 @@
+[submodule "judgement-core-main"]
+	path = judgement-core-main
+	url = https://github.com/ChahedOns/judgement_core
+[submodule "law-assistant-connector"]
+	path = law-assistant-connector
+	url = https://github.com/ChahedOns/law-assistant-connector
+[submodule "law-assistant-front"]
+	path = law-assistant-front
+	url = https://github.com/Jaouher-Belhadj/law-assistant

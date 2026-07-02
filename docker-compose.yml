@@ -1,0 +1,172 @@
+services:
+  # ---------- App services ----------
+  frontend:
+    build:
+      context: ./law-assistant-front
+      dockerfile: Dockerfile
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./law-assistant-front:/app
+      - /app/node_modules
+    env_file:
+      - ./law-assistant-front/.env
+    depends_on:
+      - connector
+    networks:
+      - law-assistant-net
+
+  connector:
+    build:
+      context: ./law-assistant-connector
+      dockerfile: Dockerfile
+    env_file:
+      - ./law-assistant-connector/.env
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - law-assistant-net
+
+  judgement-core:
+    build:
+      context: ./judgement-core-main   # <-- adjust if the real folder name differs
+      dockerfile: Dockerfile
+    env_file:
+      - ./judgement-core-main/.env
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      standalone:
+        condition: service_started
+    networks:
+      - law-assistant-net
+
+  # ---------- Infra: Postgres ----------
+  postgres:
+    container_name: pg_law_container
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: admin
+      POSTGRES_DB: ProcessingDatabase
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - law-assistant-net
+
+  # ---------- Infra: RabbitMQ ----------
+  rabbitmq:
+    container_name: llm-assistant-rabbitmq-instance
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"   # AMQP
+      - "15672:15672" # management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+    networks:
+      - law-assistant-net
+
+  # ---------- Infra: Milvus stack (from judgement-core-main) ----------
+  etcd:
+    container_name: milvus-etcd
+    image: quay.io/coreos/etcd:v3.5.5
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    volumes:
+      - etcd_data:/etcd
+    command: etcd -advertise-client-urls=http://127.0.0.1:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    networks:
+      - law-assistant-net
+
+  minio:
+    container_name: milvus-minio
+    image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+    environment:
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    volumes:
+      - minio_data:/data
+    command: minio server /data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - law-assistant-net
+
+  standalone:
+    container_name: milvus-standalone
+    image: milvusdb/milvus:v2.3.3
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_USE_SSL: "false"
+      COMMON_STORAGETYPE: minio
+    volumes:
+      - milvus_data:/var/lib/milvus
+    ports:
+      - "19540:19530"
+    depends_on:
+      - etcd
+      - minio
+    networks:
+      law-assistant-net:
+        aliases:
+          - milvus   # so MILVUS_URL=http://milvus:9091 in judgement.env resolves too
+
+  attu:
+    container_name: milvus-attu
+    image: zilliz/attu:v2.3.0
+    environment:
+      MILVUS_URL: standalone:19530
+    ports:
+      - "8081:3000"  # moved off 8001, which is now taken by the connector
+    depends_on:
+      - standalone
+    networks:
+      - law-assistant-net
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  etcd_data:
+    driver: local
+  minio_data:
+    driver: local
+  milvus_data:
+    driver: local
+
+networks:
+  law-assistant-net:
+    driver: bridge
